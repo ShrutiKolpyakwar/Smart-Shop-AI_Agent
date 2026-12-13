@@ -1,6 +1,9 @@
+import altair as alt
 import streamlit as st
 import sqlite3
-from database import save_message, get_chat_history 
+import pandas as pd
+from database import save_message, get_chat_history, record_sale
+from rag_engine import ask_rag
 
 # ---------------- PAGE CONFIG ----------------
 
@@ -14,17 +17,12 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-
-.stApp {
-    background: #F5F7FC;
-}
+.stApp { background: #F5F7FC; }
 
 .block-container {
     padding-top: 2rem;
     padding-bottom: 2rem;
 }
-
-/* SIDEBAR */
 
 [data-testid="stSidebar"] {
     background: linear-gradient(160deg, #E9EDFF, #F8F9FF 65%, #EEF3FF);
@@ -36,8 +34,6 @@ st.markdown("""
     padding-left: 18px;
     padding-right: 18px;
 }
-
-/* BRAND CARD */
 
 .brand-box {
     background: linear-gradient(135deg, #263D70, #526CB5, #788BD0);
@@ -60,8 +56,6 @@ st.markdown("""
     margin-top: 7px;
 }
 
-/* NAVIGATION */
-
 .nav-heading {
     color: #7C89AA;
     font-size: 11px;
@@ -81,7 +75,6 @@ st.markdown("""
     font-size: 14px;
     font-weight: 650;
     padding: 10px 15px;
-    transition: all .2s ease;
 }
 
 [data-testid="stSidebar"] button[kind="secondary"] {
@@ -90,20 +83,11 @@ st.markdown("""
     border: 1px solid #E1E6F2;
 }
 
-[data-testid="stSidebar"] button[kind="secondary"]:hover {
-    background: #E1E9FF;
-    border-color: #8295CF;
-    transform: translateX(4px);
-}
-
 [data-testid="stSidebar"] button[kind="primary"] {
     background: linear-gradient(110deg, #354B85, #6579C4);
     color: white;
     border: none;
-    box-shadow: 0 5px 13px rgba(53,75,133,.20);
 }
-
-/* SYSTEM STATUS */
 
 .sidebar-footer {
     background: white;
@@ -113,22 +97,7 @@ st.markdown("""
     margin-top: 35px;
     color: #53617E;
     font-size: 12px;
-    box-shadow: 0 4px 14px rgba(40,60,100,.05);
 }
-
-/* COLLAPSE BUTTON */
-
-[data-testid="stSidebarHeader"] button {
-    background: white !important;
-    border: 1px solid #D5DDF0 !important;
-    border-radius: 12px !important;
-    width: 42px !important;
-    height: 42px !important;
-    color: #405A96 !important;
-    box-shadow: 0 4px 12px rgba(53,75,133,.15);
-}
-
-/* HERO */
 
 .hero {
     background: linear-gradient(115deg, #243B67, #5269A9 65%, #7186C9);
@@ -146,8 +115,6 @@ st.markdown("""
     padding: 7px 14px;
     border-radius: 20px;
     font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 1px;
     margin-bottom: 16px;
 }
 
@@ -155,14 +122,12 @@ st.markdown("""
     color: white;
     font-size: 36px;
     font-weight: 750;
-    margin-bottom: 12px;
 }
 
 .hero-description {
     color: #E1E8FA;
     font-size: 15px;
     line-height: 1.8;
-    margin-bottom: 8px;
 }
 
 .hero-highlight {
@@ -177,8 +142,6 @@ st.markdown("""
     color: #E5EBFF;
     font-size: 13px;
 }
-
-/* METRIC CARDS */
 
 .metric-card {
     background: white;
@@ -208,30 +171,29 @@ st.markdown("""
     margin-top: 25px;
     margin-bottom: 12px;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
 
 # ---------------- DATABASE ----------------
 
-conn = sqlite3.connect("data/shop.db")
+def get_products():
+    conn = sqlite3.connect("data/shop.db")
+    data = conn.execute("""
+        SELECT id, product_name, category, quantity, price, rack_location
+        FROM products
+        ORDER BY product_name
+    """).fetchall()
+    conn.close()
+    return data
 
-products = conn.execute("""
-    SELECT product_name, category, quantity, price, rack_location
-    FROM products
-    ORDER BY product_name
-""").fetchall()
 
-conn.close()
-
-
-# ---------------- DASHBOARD DATA ----------------
+products = get_products()
 
 total_products = len(products)
-total_stock = sum(p[2] for p in products)
-low_stock = sum(1 for p in products if p[2] <= 5)
-categories = len(set(p[1] for p in products))
+total_stock = sum(p[3] for p in products)
+low_stock = sum(1 for p in products if p[3] <= 5)
+categories = len(set(p[2] for p in products))
 
 
 # ---------------- SIDEBAR ----------------
@@ -245,23 +207,20 @@ with st.sidebar:
     <div class="brand-box">
         <div style="font-size:34px;">🛍️</div>
         <div class="brand-title">Smart Shop AI</div>
-        <div class="brand-subtitle">
-            Your Intelligent Retail Partner
-        </div>
+        <div class="brand-subtitle">Your Intelligent Retail Partner</div>
     </div>
-
     <div class="nav-heading">✦ WORKSPACE</div>
     """, unsafe_allow_html=True)
 
     pages = [
         ("Dashboard", "📊"),
         ("Inventory", "📦"),
+        ("Sales", "💰"),
         ("AI Assistant", "🤖"),
         ("Notifications", "🔔")
     ]
 
     for name, icon in pages:
-
         selected = st.session_state.page == name
 
         if st.button(
@@ -275,11 +234,8 @@ with st.sidebar:
 
     st.markdown("""
     <div class="nav-heading">✦ SYSTEM STATUS</div>
-
     <div class="sidebar-footer">
-        <div style="color:#239B72;font-weight:750;">
-            ● SYSTEM ONLINE
-        </div>
+        <div style="color:#239B72;font-weight:750;">● SYSTEM ONLINE</div>
         <div style="margin-top:10px;font-weight:650;">
             Smart Shop AI <span style="color:#8995AE;">v1.0</span>
         </div>
@@ -288,12 +244,13 @@ with st.sidebar:
         </div>
     </div>
     """, unsafe_allow_html=True)
+
 page = st.session_state.page
 
-# Update URL based on selected page
 page_urls = {
     "Dashboard": "",
     "Inventory": "inventory",
+    "Sales": "sales",
     "AI Assistant": "ai-assistant",
     "Notifications": "notifications"
 }
@@ -302,7 +259,7 @@ st.query_params["page"] = page_urls[page]
 
 
 # ==================================================
-# DASHBOARD PAGE
+# DASHBOARD
 # ==================================================
 
 if page == "Dashboard":
@@ -310,25 +267,16 @@ if page == "Dashboard":
     st.html("""
     <div class="hero">
         <div class="hero-tag">✨ SMART RETAIL MANAGEMENT</div>
-
         <h1>Welcome to Smart Shop AI 👋</h1>
-
-        <p class="hero-description">
-            Your shop, smarter than ever!
-        </p>
-
+        <p class="hero-description">Your shop, smarter than ever!</p>
         <p class="hero-description">
             Manage your inventory, track products and assist
             customers with intelligent AI technology.
         </p>
-
         <p class="hero-description">
             Everything you need to run your shop
-            <span class="hero-highlight">
-                smarter, faster and easier.
-            </span>
+            <span class="hero-highlight">smarter, faster and easier.</span>
         </p>
-
         <div class="hero-bottom">
             🛍️ Smart Shopping &nbsp; • &nbsp;
             📦 Inventory Management &nbsp; • &nbsp;
@@ -351,9 +299,7 @@ if page == "Dashboard":
         ("🏷️", "Categories", categories)
     ]
 
-    for col, (icon, label, value) in zip(
-        [c1, c2, c3, c4], metrics
-    ):
+    for col, (icon, label, value) in zip([c1, c2, c3, c4], metrics):
         with col:
             st.markdown(f"""
             <div class="metric-card">
@@ -371,48 +317,39 @@ if page == "Dashboard":
     left, right = st.columns([1.4, 1])
 
     with left:
-
         st.markdown("#### 📋 Product Overview")
 
         if products:
-            st.dataframe(
-                [
-                    {
-                        "Product": p[0],
-                        "Category": p[1],
-                        "Stock": p[2],
-                        "Price (₹)": p[3],
-                        "Location": p[4]
-                    }
-                    for p in products
-                ],
-                use_container_width=True,
-                hide_index=True
-            )
+            st.dataframe([
+                {
+                    "Product": p[1],
+                    "Category": p[2],
+                    "Stock": p[3],
+                    "Price (₹)": p[4],
+                    "Location": p[5]
+                }
+                for p in products
+            ], use_container_width=True, hide_index=True)
         else:
             st.info("No products available.")
 
     with right:
-
         st.markdown("#### 📊 Category Distribution")
 
         category_counts = {}
-
         for p in products:
-            category_counts[p[1]] = (
-                category_counts.get(p[1], 0) + 1
-            )
+            category_counts[p[2]] = category_counts.get(p[2], 0) + 1
 
         if category_counts:
             st.bar_chart(category_counts)
 
         st.markdown("#### ⚡ Stock Alerts")
 
-        alerts = [p for p in products if p[2] <= 5]
+        alerts = [p for p in products if p[3] <= 5]
 
         if alerts:
             for p in alerts:
-                st.warning(f"{p[0]} — Only {p[2]} left")
+                st.warning(f"{p[1]} — Only {p[3]} left")
         else:
             st.success("All products have sufficient stock!")
 
@@ -421,7 +358,7 @@ if page == "Dashboard":
 
 
 # ==================================================
-# INVENTORY PAGE
+# INVENTORY
 # ==================================================
 
 elif page == "Inventory":
@@ -430,35 +367,185 @@ elif page == "Inventory":
     st.write("Manage and monitor all your shop products.")
 
     if products:
-
         st.metric("Total Products", total_products)
 
-        st.dataframe(
-            [
-                {
-                    "Product": p[0],
-                    "Category": p[1],
-                    "Quantity": p[2],
-                    "Price (₹)": p[3],
-                    "Rack Location": p[4]
-                }
-                for p in products
-            ],
-            use_container_width=True,
-            hide_index=True
-        )
+        st.dataframe([
+            {
+                "Product": p[1],
+                "Category": p[2],
+                "Quantity": p[3],
+                "Price (₹)": p[4],
+                "Rack Location": p[5]
+            }
+            for p in products
+        ], use_container_width=True, hide_index=True)
     else:
         st.info("No products found.")
 
 
+# ==================================================
+# SALES
+# ==================================================
+
+elif page == "Sales":
+
+    st.title("💰 Sales Management")
+    st.write("Record product sales and monitor your sales history.")
+
+    # SUCCESS MESSAGE
+    if "sale_message" in st.session_state:
+        st.success(st.session_state.sale_message)
+        del st.session_state.sale_message
+
+    st.markdown("### 🛒 Record New Sale")
+
+    available_products = [p for p in products if p[3] > 0]
+
+    if available_products:
+
+        with st.form("sales_form"):
+
+            selected_product = st.selectbox(
+                "Select Product",
+                available_products,
+                format_func=lambda p: (
+                    f"{p[1]} — Stock: {p[3]} — ₹{p[4]}"
+                )
+            )
+
+            quantity_sold = st.number_input(
+                "Quantity Sold",
+                min_value=1,
+                max_value=selected_product[3],
+                step=1
+            )
+
+            submitted = st.form_submit_button(
+                "💰 Record Sale",
+                use_container_width=True
+            )
+
+            if submitted:
+                success = record_sale(
+                    selected_product[0],
+                    int(quantity_sold)
+                )
+
+                if success:
+                    st.session_state.sale_message = (
+                        f"{selected_product[1]} sale recorded successfully!"
+                    )
+                    st.rerun()
+                else:
+                    st.error("Sale failed. Please check available stock.")
+
+    else:
+        st.info("No products available for sale.")
+
+    # SALES HISTORY
+
+    st.divider()
+    st.subheader("📊 Recent Sales")
+
+    conn = sqlite3.connect("data/shop.db")
+
+    sales = conn.execute("""
+        SELECT p.product_name, s.quantity_sold, DATE(s.sale_date)
+        FROM sales s
+        JOIN products p ON s.product_id = p.id
+        ORDER BY s.id DESC
+    """).fetchall()
+
+    conn.close()
+
+    if sales:
+        st.dataframe([
+            {
+                "Product": s[0],
+                "Quantity Sold": s[1],
+                "Sale Date": s[2]
+            }
+            for s in sales
+        ], use_container_width=True, hide_index=True)
+    else:
+        st.info("No sales recorded yet.")
+
+    # SALES ANALYTICS
+
+    st.divider()
+    st.subheader("📈 Sales Analytics")
+
+    conn = sqlite3.connect("data/shop.db")
+
+    analytics = conn.execute("""
+        SELECT SUM(quantity_sold), COUNT(*)
+        FROM sales
+    """).fetchone()
+
+    best_seller = conn.execute("""
+        SELECT p.product_name, SUM(s.quantity_sold)
+        FROM sales s
+        JOIN products p ON p.id = s.product_id
+        GROUP BY p.id
+        ORDER BY SUM(s.quantity_sold) DESC
+        LIMIT 1
+    """).fetchone()
+
+    chart_data = conn.execute("""
+        SELECT p.product_name, SUM(s.quantity_sold)
+        FROM sales s
+        JOIN products p ON p.id = s.product_id
+        GROUP BY p.id
+        ORDER BY SUM(s.quantity_sold) DESC
+    """).fetchall()
+
+    conn.close()
+
+    total_sold = analytics[0] or 0
+    total_transactions = analytics[1] or 0
+    best_product = best_seller[0] if best_seller else "No sales yet"
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("📦 Total Products Sold", total_sold)
+    col2.metric("🧾 Total Transactions", total_transactions)
+    col3.metric("🏆 Best-Selling Product", best_product)
+
+    if chart_data:
+        st.markdown("#### Product-wise Sales")
+
+        chart_df = pd.DataFrame(
+            chart_data,
+            columns=["Product", "Quantity Sold"]
+        )
+
+        chart = alt.Chart(chart_df).mark_bar(
+    cornerRadiusTopLeft=6,
+    cornerRadiusTopRight=6,
+    color="#526CB5"
+        ).encode(
+            x=alt.X("Product:N", title="Product", sort="-y"),
+            y=alt.Y("Quantity Sold:Q", title="Quantity Sold"),
+            tooltip=["Product", "Quantity Sold"]
+        ).properties(
+            height=350
+        )
+
+        st.altair_chart(
+            chart,
+            use_container_width=True,
+            theme="streamlit",
+            key="sales_chart"
+        )
+    else:
+        st.info("No sales data available yet.")
+
 
 # ==================================================
-# AI ASSISTANT PAGE
+# AI ASSISTANT
 # ==================================================
 
 elif page == "AI Assistant":
-
-    from agent import agent
 
     st.title("🤖 AI Shopping Assistant")
     st.write("Ask me anything about products in our shop!")
@@ -468,37 +555,30 @@ elif page == "AI Assistant":
     if "chat_history" not in st.session_state:
         st.session_state.chat_history = []
 
-    # Display previous chat messages
     for chat in st.session_state.chat_history:
-
         with st.chat_message(chat["role"]):
             st.write(chat["message"])
 
-    # Customer input
     user_query = st.chat_input(
         "Ask about a product... e.g. Necklace"
     )
 
- 
     if user_query:
 
-        # Show customer message immediately
         with st.chat_message("user"):
             st.write(user_query)
 
-        # Save customer message
         st.session_state.chat_history.append({
             "role": "user",
             "message": user_query
         })
 
-        # Show AI thinking status
         with st.chat_message("assistant"):
 
             with st.status("🤖 Thinking...", expanded=True) as status:
 
                 st.write("Understanding your request...")
-                result = agent.process_request(user_query)
+                response = ask_rag(user_query)
 
                 status.update(
                     label="✨ Preparing your answer...",
@@ -506,10 +586,8 @@ elif page == "AI Assistant":
                     expanded=False
                 )
 
-            response = result["message"]
             st.write(response)
 
-        # Save AI response
         st.session_state.chat_history.append({
             "role": "assistant",
             "message": response
@@ -517,13 +595,13 @@ elif page == "AI Assistant":
 
         st.rerun()
 
-    # Clear Chat
     if st.button("Clear Chat"):
         st.session_state.chat_history = []
         st.rerun()
 
+
 # ==================================================
-# NOTIFICATIONS PAGE
+# NOTIFICATIONS
 # ==================================================
 
 elif page == "Notifications":
