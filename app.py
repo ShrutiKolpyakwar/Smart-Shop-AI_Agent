@@ -2,7 +2,13 @@ import altair as alt
 import streamlit as st
 import sqlite3
 import pandas as pd
-from database import save_message, get_chat_history, record_sale
+from database import (
+    save_message,
+    get_chat_history,
+    record_sale,
+    register_user,
+    login_user
+)
 from rag_engine import ask_rag
 
 # ---------------- PAGE CONFIG ----------------
@@ -12,6 +18,103 @@ st.set_page_config(
     page_icon="🛍️",
     layout="wide"
 )
+
+# ---------------- AUTHENTICATION ----------------
+
+if "user_id" not in st.session_state:
+    st.session_state.user_id = None
+
+if "auth_page" not in st.session_state:
+    st.session_state.auth_page = "register"
+
+if st.session_state.user_id is None:
+
+    st.markdown("""
+        <style>
+        .auth-title {
+            text-align: center;
+            font-size: 32px;
+            font-weight: 700;
+            margin-top: 40px;
+        }
+        .auth-subtitle {
+            text-align: center;
+            color: gray;
+            margin-bottom: 30px;
+        }
+        </style>
+    """, unsafe_allow_html=True)
+
+    st.markdown(
+        '<div class="auth-title">🛍️ Smart Shop AI</div>',
+        unsafe_allow_html=True
+    )
+
+    st.markdown(
+        '<div class="auth-subtitle">Your intelligent shopping assistant</div>',
+        unsafe_allow_html=True
+    )
+
+    _, center, _ = st.columns([1, 1.2, 1])
+
+    with center:
+
+        if st.session_state.auth_page == "register":
+
+            st.subheader("Create your account")
+            st.caption("Join Smart Shop AI and manage your shop smarter.")
+
+            username = st.text_input("Username")
+            email = st.text_input("Email address")
+            password = st.text_input("Password", type="password")
+
+            if st.button("Create Account", use_container_width=True):
+                if username.strip() and email.strip() and password:
+                    success, message = register_user(
+                        username, email, password
+                    )
+
+                    if success:
+                        st.success(message)
+                    else:
+                        st.error(message)
+                else:
+                    st.warning("Please fill all fields!")
+
+            st.write("Already have an account?")
+
+            if st.button("Login", use_container_width=True):
+                st.session_state.auth_page = "login"
+                st.rerun()
+
+        else:
+
+            st.subheader("Welcome Back!")
+            st.caption("Login to continue to your dashboard.")
+
+            email = st.text_input("Email address")
+            password = st.text_input("Password", type="password")
+
+            if st.button("Login", use_container_width=True):
+                if email.strip() and password:
+                    user_id = login_user(email, password)
+
+                    if user_id:
+                        st.session_state.user_id = user_id
+                        st.session_state.username = email
+                        st.rerun()
+                    else:
+                        st.error("Invalid email or password!")
+                else:
+                    st.warning("Please enter email and password.")
+
+            st.write("Don't have an account?")
+
+            if st.button("Create Account", use_container_width=True):
+                st.session_state.auth_page = "register"
+                st.rerun()
+
+    st.stop()
 
 # ---------------- CUSTOM CSS ----------------
 
@@ -244,6 +347,20 @@ with st.sidebar:
         </div>
     </div>
     """, unsafe_allow_html=True)
+
+    st.divider()
+
+    st.write(f"👤 {st.session_state.username}")
+
+    if st.button("🚪 Logout", use_container_width=True):
+
+        st.session_state.user_id = None
+        st.session_state.username = None
+        st.session_state.chat_history = []
+        st.session_state.loaded_chat_user_id = None
+        st.session_state.auth_page = "login"
+
+        st.rerun()
 
 page = st.session_state.page
 
@@ -544,49 +661,51 @@ elif page == "Sales":
 # ==================================================
 # AI ASSISTANT
 # ==================================================
-
 elif page == "AI Assistant":
 
     st.title("🤖 AI Shopping Assistant")
-    st.write("Ask me anything about products in our shop!")
 
-    st.markdown("### 💬 Chat with Smart Shop Agent")
+    user_id = st.session_state.user_id
 
-    if "chat_history" not in st.session_state:
-        st.session_state.chat_history = []
+    # Load logged-in user's chat history
+    if st.session_state.get("loaded_chat_user_id") != user_id:
 
+        history = get_chat_history(user_id)
+
+        st.session_state.chat_history = [
+            {"role": chat[0], "message": chat[1]}
+            for chat in history
+        ]
+
+        st.session_state.loaded_chat_user_id = user_id
+
+    # Display previous chats
     for chat in st.session_state.chat_history:
         with st.chat_message(chat["role"]):
             st.write(chat["message"])
 
-    user_query = st.chat_input(
-        "Ask about a product... e.g. Necklace"
-    )
+    # User input
+    user_query = st.chat_input("Ask about your shop...")
 
     if user_query:
 
-        with st.chat_message("user"):
-            st.write(user_query)
+        save_message(user_id, "user", user_query)
 
         st.session_state.chat_history.append({
             "role": "user",
             "message": user_query
         })
 
+        with st.chat_message("user"):
+            st.write(user_query)
+
         with st.chat_message("assistant"):
 
-            with st.status("🤖 Thinking...", expanded=True) as status:
-
-                st.write("Understanding your request...")
-                response = ask_rag(user_query)
-
-                status.update(
-                    label="✨ Preparing your answer...",
-                    state="complete",
-                    expanded=False
-                )
+            response = ask_rag(user_query)
 
             st.write(response)
+
+        save_message(user_id, "assistant", response)
 
         st.session_state.chat_history.append({
             "role": "assistant",
@@ -594,12 +713,6 @@ elif page == "AI Assistant":
         })
 
         st.rerun()
-
-    if st.button("Clear Chat"):
-        st.session_state.chat_history = []
-        st.rerun()
-
-
 # ==================================================
 # NOTIFICATIONS
 # ==================================================

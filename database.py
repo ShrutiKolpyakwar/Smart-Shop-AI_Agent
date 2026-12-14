@@ -1,4 +1,71 @@
 import sqlite3
+import hashlib
+import os
+def hash_password(password):
+    salt = os.urandom(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode(),
+        salt,
+        100000
+    )
+
+    return password_hash.hex(), salt.hex()
+
+def register_user(username, email, password):
+    conn = sqlite3.connect("data/shop.db")
+    cursor = conn.cursor()
+
+    password_hash, salt = hash_password(password)
+
+    try:
+        cursor.execute("""
+    INSERT INTO users
+    (username, email, password, password_hash, salt)
+    VALUES (?, ?, ?, ?, ?)
+""", (username, email, "", password_hash, salt))
+
+        conn.commit()
+        return True, "Registration successful!"
+
+    except sqlite3.IntegrityError:
+        return False, "Username or Email already exists!"
+
+    finally:
+        conn.close()
+
+
+def login_user(email, password):
+    conn = sqlite3.connect("data/shop.db")
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT id, password_hash, salt
+        FROM users
+        WHERE email = ?
+    """, (email,))
+
+    user = cursor.fetchone()
+    conn.close()
+
+    if user is None:
+        return None
+
+    user_id, stored_hash, salt = user
+
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode(),
+        bytes.fromhex(salt),
+        100000
+    ).hex()
+
+    if password_hash == stored_hash:
+        return user_id
+
+    return None
+
+
 def create_database():
     conn = sqlite3.connect("data/shop.db")
     cursor = conn.cursor()
@@ -21,7 +88,9 @@ def create_database():
             message TEXT NOT NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
+        
     """)
+    
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS sales (
@@ -32,22 +101,47 @@ def create_database():
             FOREIGN KEY (product_id) REFERENCES products(id)
         )
     """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE NOT NULL,
+    password TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+)
+    """)
+    cursor.execute("PRAGMA table_info(users)")
+    columns = [column[1] for column in cursor.fetchall()]
 
+    if "email" not in columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
+
+    if "password_hash" not in columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+
+    if "salt" not in columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN salt TEXT")
+
+    cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email
+        ON users(email)
+    """)
     conn.commit()
     conn.close()
     print("Database Created Successfully!")
 
 
-def save_message(role, message):
+def save_message(user_id, role, message):
     conn = sqlite3.connect("data/shop.db")
     cursor = conn.cursor()
+
     cursor.execute("""
-        INSERT INTO chat_messages (role, message)
-        VALUES (?, ?)
-    """, (role, message))
+        INSERT INTO chat_messages (user_id, role, message)
+        VALUES (?, ?, ?)
+    """, (user_id, role, message))
 
     conn.commit()
     conn.close()
+
 
 def record_sale(product_id, quantity_sold):
     conn = sqlite3.connect("data/shop.db")
@@ -73,6 +167,7 @@ def record_sale(product_id, quantity_sold):
     conn.close()
     return True
 
+
 def get_sales_data():
     conn = sqlite3.connect("data/shop.db")
     cursor = conn.cursor()
@@ -92,18 +187,21 @@ def get_sales_data():
 
     return sales
 
-def get_chat_history():
-    conn=sqlite3.connect('data/shop.db')
-    cursor=conn.cursor()
+def get_chat_history(user_id):
+    conn = sqlite3.connect("data/shop.db")
+    cursor = conn.cursor()
 
     cursor.execute("""
-    Select role,message,created_at 
-    from chat_messages
-    ORDER by id ASC
-    """)
+        SELECT role, message, created_at
+        FROM chat_messages
+        WHERE user_id = ?
+        ORDER BY id ASC
+    """, (user_id,))
 
-    messages = cursor.fetchall()
+    history = cursor.fetchall()
     conn.close()
+
+    return history
 
     return messages
 

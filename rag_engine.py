@@ -1,4 +1,3 @@
-
 import sqlite3
 import chromadb
 from google import genai
@@ -106,7 +105,7 @@ def search_products(query):
 
     results = collection.query(
         query_texts=[query],
-        n_results=3
+        n_results=100
     )
 
     return results["documents"][0]
